@@ -31,6 +31,12 @@ const jars = [
 const ok = planSplit(1380, jars);
 assert.equal(ok.ok, true); assert.equal(ok.lines.length, 6);
 assert.equal(ok.lines.reduce((s, l) => s + l.amount, 0), 1380);
-const bad = planSplit(1400, jars);
-assert.equal(bad.ok, false); assert.deepEqual(bad.lines, [{ jar_id: 'lc', amount: 1400 }]);
+// Deposit bigger than the allotments: every jar still gets its normal amount, the extra goes to Loose Change.
+const extra = planSplit(1400, jars);
+assert.equal(extra.ok, true); assert.equal(extra.lines.length, 7);
+assert.deepEqual(extra.lines.at(-1), { jar_id: 'lc', amount: 20 });
+assert.equal(extra.lines.reduce((s, l) => s + l.amount, 0), 1400);
+// Deposit smaller than the allotments: nothing guessed.
+const bad = planSplit(1300, jars);
+assert.equal(bad.ok, false); assert.deepEqual(bad.lines, [{ jar_id: 'lc', amount: 1300 }]);
 console.log('all classification tests passed');

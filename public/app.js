@@ -371,11 +371,14 @@ function jarsSummary(jars, accounts, rule, inboxCount) {
     if (Math.abs(diff) < 0.005) {
       recon = `<div class="banner ok">✓ Jars match Joint Savings to the penny.</div>`;
     } else if (diff > 0) {
-      const looksLikeFunding = fundAmt != null && Math.abs(diff - fundAmt) < 0.005;
-      recon = `<div class="banner warn">Joint Savings shows ${money(bankBal)}; the jars hold ${money(total)}. ${money(diff)} isn't in a jar yet.
+      // The gap holds a jar funding (maybe on top of an older difference): split the funding the
+      // normal way and leave the older difference exactly as it was, to sort out separately.
+      const holdsFunding = fundAmt != null && diff - fundAmt > -0.005;
+      const otherGap = holdsFunding ? round2(diff - fundAmt) : 0;
+      recon = `<div class="banner warn">Joint Savings shows ${money(bankBal)}; the jars hold ${money(total)}. ${money(diff)} isn't in a jar yet.${holdsFunding && otherGap > 0.004 ? ` That looks like the ${money(fundAmt)} jar funding plus ${money(otherGap)} that was already off.` : ''}
         <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">
-          ${looksLikeFunding ? `<button class="btn gold" id="split-gap">Split ${money(diff)} across the jars</button>` : ''}
-          <button class="btn ${looksLikeFunding ? '' : 'gold'}" id="sweep">Put it in Loose Change</button>
+          ${holdsFunding ? `<button class="btn gold" id="split-gap">Split ${money(fundAmt)} across the jars${otherGap > 0.004 ? ` (leaves ${money(otherGap)} off)` : ''}</button>` : ''}
+          <button class="btn ${holdsFunding ? '' : 'gold'}" id="sweep">Put it in Loose Change</button>
         </div></div>`;
     } else {
       const small = -diff <= 25;
@@ -408,6 +411,7 @@ function jarsSummary(jars, accounts, rule, inboxCount) {
     route();
   });
   document.getElementById('split-gap')?.addEventListener('click', async () => {
+    // Same note the bank sync looks for, so when this deposit arrives from Wells Fargo it's linked, not split again.
     const { data, error } = await sb.rpc('jar_record_deposit', { p_amount: fundAmt, p_note: 'Jar funding (matched to bank)' });
     if (error) return fail(error);
     toast(data === 'split' ? `${money(fundAmt)} split across the jars` : `${money(fundAmt)} added to Loose Change`);
@@ -698,7 +702,7 @@ async function renderInbox() {
       <form class="card inbox-item" data-id="${t.id}" data-mode="${isSavings && out ? 'withdrawal' : isSavings ? 'deposit' : 'other'}">
         <div class="row">
           <div style="min-width:0"><div style="font-weight:600;overflow:hidden;text-overflow:ellipsis">${esc(t.name)}</div>
-            <div class="muted small">${shortDate(t.date + 'T12:00:00')} · ${isSavings ? 'Joint Savings' : 'Checking'}</div></div>
+            <div class="muted small">${shortDate(t.date + 'T12:00:00')} · ${isSavings ? 'Joint Savings' : 'Checking'}${t.pending ? ' · <span class="pill gold">Pending</span>' : ''}</div></div>
           <div class="${out ? 'amt-out' : 'amt-in'}" style="font-size:18px">${out ? '−' : '+'}${money(Math.abs(t.amount))}</div>
         </div>
         <p class="muted small" style="margin:10px 0 8px">${question}</p>
