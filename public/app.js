@@ -283,7 +283,7 @@ function whatsLeftCard(s) {
 
 function jarStatus(j) {
   if (j.mode === 'stash') {
-    return { left: j.is_catch_all ? 'Catch-all for anything unlabeled' : 'Just stashing', pill: null };
+    return { left: j.is_catch_all ? 'Catch-all for anything unlabeled' : j.per_deposit > 0 ? `+${money(j.per_deposit)} each deposit` : 'Just stashing', pill: null };
   }
   if (j.mode === 'fill_spend') {
     return {
@@ -844,6 +844,14 @@ async function renderJar(id) {
         <span class="muted">${esc(s.left)}</span>
         ${s.pill ? `<span class="pill ${s.pill.cls}">${esc(s.pill.text)}</span>` : ''}
       </div>
+      ${j.cap_amount != null ? (() => {
+        const cap = Number(j.cap_amount);
+        const to = jars.find((x) => x.id === j.overflow_jar_id) || catchAll;
+        const full = j.balance + 0.005 >= cap;
+        return `<div class="muted small" style="margin-top:6px">${full
+          ? `Full at its ${money(cap)} cap · each deposit's ${money(j.per_deposit)} goes to ${esc(to.name)}`
+          : `Capped at ${money(cap)} · ${money(round2(cap - j.balance))} of room, then extra goes to ${esc(to.name)}`}</div>`;
+      })() : ''}
       <div class="actions">
         ${j.is_catch_all ? '' : `<button class="btn" data-act="add">＋ Add</button>`}
         <button class="btn" data-act="withdraw">− Withdraw</button>
@@ -945,7 +953,7 @@ async function renderAdmin() {
       Allotments total ${money(allotTotal)}${ruleAmt != null ? ` of the ${money(ruleAmt)} deposit` : ''}.
       ${allotOk ? '✓ Every dollar has a jar.' : allotTotal < ruleAmt ? `${money(ruleAmt - allotTotal)} left to assign; until then each deposit lands in Loose Change.` : `${money(allotTotal - ruleAmt)} over; until fixed each deposit lands in Loose Change.`}
     </div>
-    ${jars.map((j) => jarEditor(j)).join('')}
+    ${jars.map((j) => jarEditor(j, jars)).join('')}
     <button class="btn block" id="add-jar" style="margin-bottom:24px">＋ New jar</button>
 
     <h2 style="font-size:20px;margin:0 0 10px">Banks</h2>
@@ -1190,7 +1198,7 @@ function holdSheet(a, h = null) {
   };
 }
 
-function jarEditor(j) {
+function jarEditor(j, jars = []) {
   const modeOpts = [
     ['goal', 'Goal (amount + date)'],
     ['fill_spend', 'Fill & spend'],
@@ -1218,6 +1226,15 @@ function jarEditor(j) {
           <div><label>Goal amount</label><input name="target_amount" inputmode="decimal" value="${j.target_amount ?? ''}"></div>
           <div><label>Goal date</label><input name="target_date" type="date" value="${j.target_date ?? ''}"></div>
         </div>
+        ${j.is_catch_all ? '' : `
+        <div class="grid2 field">
+          <div><label>Cap at</label><input name="cap_amount" inputmode="decimal" placeholder="No cap" value="${j.cap_amount ?? ''}"></div>
+          <div><label>Extra goes to</label>
+            <select name="overflow_jar_id">
+              ${jars.filter((o) => o.id !== j.id).map((o) => `<option value="${o.id}" ${(j.overflow_jar_id ? o.id === j.overflow_jar_id : o.is_catch_all) ? 'selected' : ''}>${esc(o.emoji || '')} ${esc(o.name)}</option>`).join('')}
+            </select></div>
+        </div>
+        <p class="muted small" style="margin:-4px 0 10px">At each jar funding, this jar fills up to its cap and the rest of its allotment goes to the jar you pick. Leave the cap blank for no cap.</p>`}
         <div class="grid2">
           <button class="btn primary" type="submit">Save</button>
           ${j.is_catch_all ? '' : `<button class="btn" type="button" data-archive>Retire jar</button>`}
@@ -1235,6 +1252,12 @@ function readJarForm(form) {
     per_deposit: parseAmount(f.get('per_deposit') || 0),
   };
   if (!form.querySelector('[name=mode]').disabled) row.mode = mode;
+  if (form.querySelector('[name=cap_amount]')) {
+    const capRaw = String(f.get('cap_amount') || '').trim();
+    row.cap_amount = capRaw ? parseAmount(capRaw) : null;
+    row.overflow_jar_id = row.cap_amount ? f.get('overflow_jar_id') || null : null;
+    if (capRaw && !(row.cap_amount > 0)) return { error: 'Cap must be more than $0, or blank for no cap.' };
+  }
   if (mode === 'goal') {
     row.target_amount = parseAmount(f.get('target_amount'));
     row.target_date = f.get('target_date') || null;

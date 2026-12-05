@@ -39,4 +39,17 @@ assert.equal(extra.lines.reduce((s, l) => s + l.amount, 0), 1400);
 // Deposit smaller than the allotments: nothing guessed.
 const bad = planSplit(1300, jars);
 assert.equal(bad.ok, false); assert.deepEqual(bad.lines, [{ jar_id: 'lc', amount: 1300 }]);
+// Caps: Kids and Pet Care stops at $1,000, extra goes to Home Maintenance.
+const capped = (kpBal, hbBal = 300) => planSplit(1380, jars.map((j) =>
+  j.id === 'kp' ? { ...j, name: 'Kids and Pet Care', balance: kpBal, cap_amount: 1000, overflow_jar_id: 'hm' }
+  : j.id === 'hb' ? { ...j, name: 'Health and Beauty', balance: hbBal, cap_amount: 1000, overflow_jar_id: 'hm' } : j));
+const sum = (plan, id) => plan.lines.filter((l) => l.jar_id === id).reduce((s, l) => s + l.amount, 0);
+{ const p = capped(510); assert.equal(sum(p, 'kp'), 320); assert.equal(sum(p, 'hm'), 102.5); }            // room to spare
+{ const p = capped(830); assert.equal(sum(p, 'kp'), 170); assert.equal(sum(p, 'hm'), 252.5); }            // fills to $1,000
+{ const p = capped(1000); assert.equal(sum(p, 'kp'), 0); assert.equal(sum(p, 'hm'), 422.5); }             // already full
+{ const p = capped(1200); assert.equal(sum(p, 'kp'), 0); assert.equal(sum(p, 'hm'), 422.5); }             // over by hand: stays, nothing added
+{ const p = capped(830, 950); assert.equal(sum(p, 'hb'), 50); assert.equal(sum(p, 'hm'), 385); }         // both overflow
+for (const b of [510, 830, 1000, 1200]) assert.equal(Math.round(capped(b).lines.reduce((s, l) => s + l.amount, 0) * 100) / 100, 1380);
+// Overflow with no overflow jar set goes to Loose Change.
+{ const p = planSplit(1380, jars.map((j) => (j.id === 'kp' ? { ...j, name: 'K', balance: 1000, cap_amount: 1000 } : j))); assert.equal(sum(p, 'lc'), 320); }
 console.log('all classification tests passed');
