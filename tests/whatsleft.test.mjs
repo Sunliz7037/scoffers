@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { periodFor, occurrences, whatsLeft, matchPlanned } from '../public/whatsleft.js';
+import { periodFor, occurrences, whatsLeft, matchPlanned, lastPaymentDate } from '../public/whatsleft.js';
 
 // Periods
 assert.deepEqual(periodFor('2026-11-03'), { start: '2026-11-01', end: '2026-11-14', nextStart: '2026-11-15', nextEnd: '2026-11-30', daysLeft: 12 });
@@ -115,6 +115,35 @@ assert.equal(wb.whatsLeft, 3000);
 const wc = whatsLeft({ ...base, today: '2026-12-02', balance: 0, available: 1000, planned: [toll], txns: [] });
 assert.equal(wc.whatsLeft, 957.9);
 
+
+// Each period: carpet, $500 for 3 periods starting Dec 5.
+assert.equal(lastPaymentDate('per_period', '2026-12-05', 3), '2027-01-01');
+assert.equal(lastPaymentDate('per_period', '2026-12-15', 1), '2026-12-15');
+assert.equal(lastPaymentDate('monthly', '2026-11-20', 3), '2027-01-20');
+assert.equal(lastPaymentDate('monthly', '2027-01-31', 2), '2027-02-28');
+const carpet = { id: 'c', recurrence: 'per_period', due_date: '2026-12-05', end_date: '2027-01-01', amount: 500 };
+assert.deepEqual(occurrences(carpet, '2026-11-01', '2027-06-30'), ['2026-12-05', '2026-12-15', '2027-01-01']);
+assert.deepEqual(occurrences(carpet, '2026-12-10', '2026-12-31'), ['2026-12-15']);
+{
+  const w2 = whatsLeft({ today: '2026-12-05', balance: 3000, txns: [], planned: [carpet], matches: [], coverage: [] });
+  assert.equal(w2.planned, 500); assert.equal(w2.nextCommitted, 500);
+}
+// Paid items from an earlier month drop off; this month's paid and older unpaid stay.
+{
+  const choir = { id: 'ch', recurrence: 'monthly', due_date: '2026-10-26', end_date: '2026-12-26', amount: 110 };
+  const camp = { id: 'cp', recurrence: 'one_time', due_date: '2026-11-28', amount: 75 };
+  const fee = { id: 'fe', recurrence: 'one_time', due_date: '2026-12-02', amount: 20 };
+  const w3 = whatsLeft({ today: '2026-12-05', balance: 1000, txns: [], planned: [choir, camp, fee], coverage: [],
+    matches: [{ planned_item_id: 'ch', occurrence_date: '2026-10-26' }, { planned_item_id: 'ch', occurrence_date: '2026-11-26' }, { planned_item_id: 'fe', occurrence_date: '2026-12-02' }] });
+  assert.deepEqual(w3.plannedList.map((x) => `${x.item.id} ${x.date}`), ['cp 2026-11-28', 'fe 2026-12-02']);
+  assert.equal(w3.planned, 75); // only the unpaid camp payment is held
+}
+// A pending charge that matches a planned item isn't held twice.
+{
+  const pend = { id: 'p5', amount: -500, date: '2026-12-05', pending: true, kind: 'sweep', name: 'TRANSFER TO 0810' };
+  const w4 = whatsLeft({ today: '2026-12-05', balance: 3000, available: 2500, txns: [pend], planned: [carpet], matches: [], coverage: [] });
+  assert.equal(w4.planned, 0); assert.equal(w4.whatsLeft, 2500); assert.equal(w4.plannedList[0].pendingPay, true);
+}
 console.log('all what\'s-left tests passed');
 
 // Emergency fund at another bank: upcoming withdrawals come off before progress.

@@ -26,10 +26,24 @@ export function periodFor(today) {
   return { start, end, nextStart, nextEnd, daysLeft: daysBetween(today, end) + 1 };
 }
 
+// The start of the pay period after the one `date` is in (the 1st or the 15th).
+function nextPeriodStart(date) {
+  return periodFor(date).nextStart;
+}
+
 // Every date a planned item comes due between `from` and `to` (inclusive).
+// Each-period items come due on their first date, then at the start of each following period.
 export function occurrences(item, from, to) {
   if (item.recurrence === 'one_time') {
     return item.due_date >= from && item.due_date <= to ? [item.due_date] : [];
+  }
+  if (item.recurrence === 'per_period') {
+    const out = [];
+    const last = item.end_date || to;
+    for (let date = item.due_date, i = 0; i < 600 && date <= last && date <= to; date = nextPeriodStart(date), i++) {
+      if (date >= from) out.push(date);
+    }
+    return out;
   }
   const out = [];
   const [y0, m0, d0] = item.due_date.split('-').map(Number);
@@ -42,6 +56,18 @@ export function occurrences(item, from, to) {
     if (date >= from) out.push(date);
   }
   return out;
+}
+
+// The date of the last of `count` payments, for a monthly or each-period item starting on `due`.
+export function lastPaymentDate(recurrence, due, count) {
+  if (recurrence === 'per_period') {
+    let date = due;
+    for (let i = 1; i < count; i++) date = nextPeriodStart(date);
+    return date;
+  }
+  const [y, m, d] = due.split('-').map(Number);
+  const ly = y + Math.floor((m - 1 + count - 1) / 12), lm = ((m - 1 + count - 1) % 12) + 1;
+  return iso(ly, lm, Math.min(d, daysInMonth(ly, lm)));
 }
 
 /**
@@ -89,20 +115,33 @@ export function whatsLeft({ today, balance, available, txns, planned, matches, c
 
   // Planned items still owed: anything due by the end of this period (including overdue).
   const matched = new Set(matches.map((m) => `${m.planned_item_id}|${m.occurrence_date}`));
+  // A pending charge that matches a planned item is already out of the balance: stop holding it,
+  // so the same money isn't taken off twice while it waits to post.
+  const pendingPaid = new Set();
+  const taken = [...matches];
+  for (const t of txns.filter((x) => x.pending && x.amount < 0)) {
+    const hit = matchPlanned({ ...t, pending: false }, planned, taken);
+    if (hit) { taken.push(hit); pendingPaid.add(`${hit.planned_item_id}|${hit.occurrence_date}`); }
+  }
+  // Paid items drop off the list once their month is over.
+  const monthStart = `${today.slice(0, 7)}-01`;
   const plannedList = [];
   const nextList = [];
   for (const item of planned) {
     for (const date of occurrences(item, lookback, p.nextEnd)) {
-      const paid = matched.has(`${item.id}|${date}`);
-      const row = { item, date, amount: Number(item.amount), paid, overdue: !paid && date < today };
+      const key = `${item.id}|${date}`;
+      const paid = matched.has(key);
+      if (paid && date < monthStart) continue;
+      const pendingPay = !paid && pendingPaid.has(key);
+      const row = { item, date, amount: Number(item.amount), paid, pendingPay, overdue: !paid && !pendingPay && date < today };
       if (date <= p.end) plannedList.push(row);
       else if (date >= p.nextStart) nextList.push(row);
     }
   }
   plannedList.sort((a, b) => a.date.localeCompare(b.date));
   nextList.sort((a, b) => a.date.localeCompare(b.date));
-  const plannedHeld = r2(plannedList.filter((x) => !x.paid).reduce((s, x) => s + x.amount, 0));
-  const nextCommitted = r2(nextList.filter((x) => !x.paid).reduce((s, x) => s + x.amount, 0));
+  const plannedHeld = r2(plannedList.filter((x) => !x.paid && !x.pendingPay).reduce((s, x) => s + x.amount, 0));
+  const nextCommitted = r2(nextList.filter((x) => !x.paid && !x.pendingPay).reduce((s, x) => s + x.amount, 0));
 
   const start = useAvailable ? Number(available) : Number(balance) + pendingIn - pendingOut;
   const value = r2(start - plannedHeld - waiting);

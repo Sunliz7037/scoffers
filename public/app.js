@@ -1,6 +1,6 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, JAR_DEPOSIT_DAYS } from './config.js';
-import { whatsLeft, addDays, fundProgress } from './whatsleft.js';
+import { whatsLeft, addDays, fundProgress, lastPaymentDate } from './whatsleft.js';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
   auth: { persistSession: true, autoRefreshToken: true },
@@ -504,13 +504,14 @@ async function renderSpending() {
   }
   const { w } = s;
   const p = w.period;
+  const jarName = Object.fromEntries((await loadJars()).map((j) => [j.id, j.name]));
   const plannedRow = (x, next = false) => {
-    const status = x.paid ? '<span class="pill good">Paid ✓</span>' : x.overdue ? '<span class="pill warn">Overdue</span>' : next ? '<span class="pill plain">Next period</span>' : '<span class="pill gold">Held</span>';
+    const status = x.paid ? '<span class="pill good">Paid ✓</span>' : x.pendingPay ? '<span class="pill gold">Pending</span>' : x.overdue ? '<span class="pill warn">Overdue</span>' : next ? '<span class="pill plain">Next period</span>' : '<span class="pill gold">Held</span>';
     return `
       <button class="item planned-row" data-item="${x.item.id}" data-date="${x.date}" data-paid="${x.paid}">
         <div style="min-width:0;text-align:left">
-          <div style="font-weight:600">${esc(x.item.name)} ${x.item.recurrence === 'monthly' ? '<span class="muted" title="Repeats monthly">↻</span>' : ''}</div>
-          <div class="muted small">${fmtDay(x.date, { weekday: 'short', month: 'short', day: 'numeric' })}${x.item.recurrence === 'monthly' && x.item.end_date ? ` · through ${fmtDay(x.item.end_date, { month: 'short', year: 'numeric' })}` : ''}</div>
+          <div style="font-weight:600">${esc(x.item.name)} ${x.item.recurrence !== 'one_time' ? `<span class="muted" title="${x.item.recurrence === 'per_period' ? 'Each period' : 'Repeats monthly'}">↻</span>` : ''}</div>
+          <div class="muted small">${fmtDay(x.date, { weekday: 'short', month: 'short', day: 'numeric' })}${x.item.recurrence === 'monthly' && x.item.end_date ? ` · through ${fmtDay(x.item.end_date, { month: 'short', year: 'numeric' })}` : ''}${x.item.recurrence === 'per_period' && x.item.end_date ? ` · each period through ${fmtDay(x.item.end_date, { month: 'short', day: 'numeric' })}` : ''}${x.item.jar_id && jarName[x.item.jar_id] ? ` · to ${esc(jarName[x.item.jar_id])}` : ''}</div>
         </div>
         <div style="text-align:right"><div class="amt-out">${money(x.amount)}</div>${status}</div>
       </button>`;
@@ -557,8 +558,9 @@ async function renderSpending() {
   }));
 }
 
-function plannedSheet() {
+async function plannedSheet() {
   const today = todayIso();
+  const jars = await loadJars();
   $sheet.innerHTML = `
     <form class="inner">
       <h2>Planned item</h2>
@@ -568,8 +570,19 @@ function plannedSheet() {
         <div><label for="p-amt">Amount</label><input id="p-amt" inputmode="decimal" required placeholder="$0.00"></div>
         <div><label for="p-date">Due</label><input id="p-date" type="date" required value="${today}"></div>
       </div>
-      <div class="field"><label class="check"><input type="checkbox" id="p-repeat"> Repeats monthly</label></div>
-      <div class="field" id="p-repeat-box" hidden><label for="p-count">How many payments?</label><input id="p-count" inputmode="numeric" value="3"></div>
+      <div class="grid2 field">
+        <div><label for="p-repeat">Repeats</label>
+          <select id="p-repeat">
+            <option value="one_time">Doesn't repeat</option>
+            <option value="monthly">Monthly</option>
+            <option value="per_period">Each period</option>
+          </select></div>
+        <div id="p-repeat-box" hidden><label for="p-count">How many times?</label><input id="p-count" inputmode="numeric" value="3"></div>
+      </div>
+      <p class="muted small" id="p-repeat-note" style="margin:-6px 0 12px" hidden></p>
+      <div class="field"><label for="p-jar">Moving it to a jar? (optional)</label>
+        <select id="p-jar"><option value="">No, it's spending</option>${jars.filter((j) => !j.is_catch_all).map((j) => `<option value="${j.id}">${esc(j.emoji || '')} ${esc(j.name)}</option>`).join('')}</select>
+        <p class="muted small" style="margin:4px 0 0">When it arrives in Joint Savings, it goes straight into this jar instead of Loose Change.</p></div>
       <div class="field"><label for="p-hint">Shows on the bank as (optional)</label><input id="p-hint" placeholder="e.g. NTTA" autocomplete="off">
         <p class="muted small" style="margin:4px 0 0">With this, Scoffers checks it off when a close amount posts. Without it, only an exact amount matches.</p></div>
       <div class="error" id="p-err" hidden></div>
@@ -577,28 +590,29 @@ function plannedSheet() {
     </form>`;
   $sheet.showModal();
   const $ = (id) => $sheet.querySelector(id);
-  $('#p-repeat').onchange = (e) => ($('#p-repeat-box').hidden = !e.target.checked);
+  const showRepeat = () => {
+    const r = $('#p-repeat').value;
+    $('#p-repeat-box').hidden = r === 'one_time';
+    const note = $('#p-repeat-note');
+    note.hidden = r === 'one_time';
+    note.textContent = r === 'per_period' ? 'First on the due date, then at the start of each pay period (the 1st and 15th).' : 'Same day each month.';
+  };
+  $('#p-repeat').onchange = showRepeat;
   $('#s-cancel').onclick = () => $sheet.close();
   $sheet.querySelector('form').onsubmit = async (e) => {
     e.preventDefault();
     const err = $('#p-err');
     const amount = parseAmount($('#p-amt').value);
     const due = $('#p-date').value;
-    const monthly = $('#p-repeat').checked;
+    const recurrence = $('#p-repeat').value;
     const count = parseInt($('#p-count').value, 10);
     if (!(amount > 0)) { err.textContent = 'Enter an amount above $0.'; err.hidden = false; return; }
-    if (monthly && !(count >= 1 && count <= 120)) { err.textContent = 'Enter how many monthly payments (1–120).'; err.hidden = false; return; }
+    if (recurrence !== 'one_time' && !(count >= 1 && count <= 120)) { err.textContent = 'Enter how many times (1–120).'; err.hidden = false; return; }
     const checking = (await loadAccounts()).find((a) => a.kind === 'checking');
-    let end_date = null;
-    if (monthly) {
-      const [y, m, d] = due.split('-').map(Number);
-      const last = new Date(y, m - 1 + count - 1, 1);
-      const dim = new Date(last.getFullYear(), last.getMonth() + 1, 0).getDate();
-      end_date = `${last.getFullYear()}-${String(last.getMonth() + 1).padStart(2, '0')}-${String(Math.min(d, dim)).padStart(2, '0')}`;
-    }
+    const end_date = recurrence === 'one_time' ? null : lastPaymentDate(recurrence, due, count);
     const { error } = await sb.from('planned_items').insert({
       account_id: checking.id, name: $('#p-name').value.trim(), amount, due_date: due,
-      recurrence: monthly ? 'monthly' : 'one_time', end_date, merchant_hint: $('#p-hint').value.trim() || null,
+      recurrence, end_date, merchant_hint: $('#p-hint').value.trim() || null, jar_id: $('#p-jar').value || null,
     });
     if (error) { err.textContent = error.message; err.hidden = false; return; }
     $sheet.close();
@@ -612,12 +626,12 @@ function plannedActions(item, date, paid) {
   $sheet.innerHTML = `
     <div class="inner">
       <h2>${esc(item.name)}</h2>
-      <p class="muted small" style="margin:-6px 0 14px">${money(item.amount)} due ${fmtDay(date, { weekday: 'long', month: 'long', day: 'numeric' })}${item.recurrence === 'monthly' ? ' · repeats monthly' : ''}</p>
+      <p class="muted small" style="margin:-6px 0 14px">${money(item.amount)} due ${fmtDay(date, { weekday: 'long', month: 'long', day: 'numeric' })}${item.recurrence === 'monthly' ? ' · repeats monthly' : item.recurrence === 'per_period' ? ' · each period' : ''}</p>
       <div class="stack">
         ${paid ? `<button class="btn block" data-a="unpay">Mark as not paid</button>` : `
           <button class="btn primary block" data-a="paid">Mark paid</button>
           <button class="btn block" data-a="skip">Skip this one</button>`}
-        <button class="btn block" data-a="delete">Delete${item.recurrence === 'monthly' ? ' all payments' : ''}</button>
+        <button class="btn block" data-a="delete">Delete${item.recurrence !== 'one_time' ? ' all payments' : ''}</button>
         <button class="btn link block" data-a="close">Close</button>
       </div>
     </div>`;
